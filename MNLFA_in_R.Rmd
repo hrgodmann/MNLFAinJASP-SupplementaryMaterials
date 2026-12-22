@@ -1,0 +1,219 @@
+---
+title: "MNLFA of the paranormal belief data in R"
+subtitle: "Supplement to *A Tutorial on Assessing Measurement Invariance with Moderated (Non-)Linear Factor Analysis in JASP*"
+output: html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(comment = "")
+options(digits = 10)
+```
+
+This file repeats the analyses of the tutorial in R. The MNLFA models are fitted with [MoFIA](https://github.com/hrgodmann/MoFIA), the package behind the MNLFA analysis in JASP, so the results are those shown in the article. The pre-configural check uses lavaan. Knitting the file takes about 10 minutes.
+
+```{r packages, message = FALSE}
+# remotes::install_github("hrgodmann/MoFIA")   # version 0.2.0
+library(MoFIA)
+library(lavaan)
+```
+
+## Data
+
+The data file contains the 14 items, Age (z-standardized) and Male (1 = male, 0 = female) of the 2,608 respondents.
+
+```{r data}
+d <- read.csv("ParaBeliefsDataGit.csv")
+
+eha <- c("HealingHands", "LifeCoursePossessions", "Graphology", "Dowsing",
+         "MindReading", "Willpower", "SeeingFuture", "SeeingEvents")
+ub  <- c("SpiritsGhosts", "GnomesElves", "Aliens", "DevilPossession",
+         "Sorcery", "HauntedPlaces")
+items <- c(eha, ub)
+
+# Table 2
+round(t(sapply(d[c(items, "Male")], function(x)
+  c(N = sum(!is.na(x)), M = mean(x, na.rm = TRUE), SD = sd(x, na.rm = TRUE)))), 2)
+```
+
+## Step 0: Pre-configural check
+
+Four groups: Male crossed with a median split of Age (cases at the median go to the lower group). Within each group, the CFA is fitted with WLSMV and the items are regressed on Age. Cases with a missing item are left out (listwise).
+
+```{r groups}
+round(median(d$Age), 4)
+d$group <- paste0("Male_", d$Male, ":Age_", ifelse(d$Age <= median(d$Age), 1, 2))
+
+cfa_model <- paste0("EHA =~ ", paste(eha, collapse = " + "), "\n",
+                    "UB =~ ", paste(ub, collapse = " + "), "\n",
+                    paste(items, collapse = " + "), " ~ Age")
+
+complete <- complete.cases(d[items])
+sum(!complete)
+
+group_fits <- lapply(split(d[complete, ], d$group[complete]), function(g)
+  cfa(cfa_model, data = g, ordered = items))
+
+# Figure 2
+round(t(sapply(group_fits, function(f)
+  c(N = nobs(f), fitMeasures(f, c("chisq.scaled", "df.scaled", "pvalue.scaled", "srmr"))))), 3)
+```
+
+The three largest absolute residual correlations per group (Figure 3):
+
+```{r residuals}
+largest_rescor <- function(f, n = 3) {
+  r <- lavResiduals(f, type = "cor", summary = FALSE)$res.cov
+  r[upper.tri(r, diag = TRUE)] <- NA
+  top <- order(abs(r), decreasing = TRUE)[1:n]
+  data.frame(item1 = rownames(r)[row(r)[top]], item2 = colnames(r)[col(r)[top]],
+             rescor = round(r[top], 3))
+}
+lapply(group_fits, largest_rescor)
+```
+
+## MNLFA models
+
+Two small helpers: the fit table of JASP (Global Invariance Fit) and a table of estimates with standard errors (robust, as in JASP), z, p and 95% CI.
+
+```{r helpers}
+fit_table <- function(...) {
+  fits <- list(...)
+  round(t(sapply(fits, function(f) {
+    k <- f$npar
+    n <- nobs(f)
+    m2ll <- -2 * as.numeric(logLik(f))
+    aic <- m2ll + 2 * k
+    c(npar = k, `-2LL` = m2ll, AIC = aic, SAAIC = aic + 2 * k * (k + 1) / (n - k - 1),
+      BIC = m2ll + k * log(n), SABIC = m2ll + k * log((n + 2) / 24))
+  })), 3)
+}
+
+estimates <- function(fit, pattern) {
+  b  <- coef(fit)
+  se <- sqrt(diag(vcov(fit)))[names(b)]
+  keep <- grep(pattern, names(b))
+  b  <- b[keep]
+  se <- se[keep]
+  z  <- b / se
+  round(data.frame(est = b, se = se, z = z, p = 2 * pnorm(-abs(z)),
+                   lower = b - qnorm(.975) * se, upper = b + qnorm(.975) * se), 3)
+}
+```
+
+Anchor items are HealingHands (EHA) and SpiritsGhosts (UB). Age is standardized again on the analysed sample (`standardize = TRUE`), as in JASP. In all models, the factor means, variances, and the factor correlation depend on Age and Male.
+
+### Step 1: Configural model
+
+Loadings and thresholds of all non-anchor items depend on Age and Male.
+
+```{r configural}
+anchors <- c("HealingHands", "SpiritsGhosts")
+
+m_conf <- mofia_model(d, loadings = list(EHA = eha, UB = ub), moderators = ~ Age + Male,
+                      standardize = TRUE, anchors = anchors,
+                      loading_moderation = TRUE, threshold_moderation = TRUE,
+                      mean_moderation = TRUE, var_moderation = TRUE, cor_moderation = TRUE)
+fit_conf <- mofia(m_conf)
+
+# Figure 4a
+fit_table(configural = fit_conf)
+```
+
+### Step 2: Metric model
+
+Only the thresholds of the non-anchor items depend on the moderators. MoFIA checks the accuracy of the numerical integration and used 23 quadrature points per factor for the configural model and 15 for the metric model; `mofia_lrt()` warns about this, as JASP does in a footnote. `cd` is the scaling factor.
+
+```{r metric}
+m_metric <- mofia_model(d, loadings = list(EHA = eha, UB = ub), moderators = ~ Age + Male,
+                        standardize = TRUE, anchors = anchors,
+                        threshold_moderation = TRUE,
+                        mean_moderation = TRUE, var_moderation = TRUE, cor_moderation = TRUE)
+fit_metric <- mofia(m_metric)
+
+# Figure 4b: Satorra-Bentler scaled likelihood-ratio test
+fit_table(configural = fit_conf, metric = fit_metric)
+mofia_lrt(fit_metric, fit_conf)
+```
+
+### Step 2.1: Partial metric model
+
+Loadings of the configural model (Figure 6). `lambda0` is the baseline loading (Age = 0, i.e., average age, and Male = 0), `lambda1` its moderation.
+
+```{r loadings}
+estimates(fit_conf, "^lambda")
+```
+
+Anchor check: the Age effects on the loadings with HauntedPlaces and with Aliens as anchor of UB.
+
+```{r anchor-check}
+for (a in c("HauntedPlaces", "Aliens")) {
+  m <- mofia_model(d, loadings = list(EHA = eha, UB = ub), moderators = ~ Age + Male,
+                   standardize = TRUE, anchors = c("HealingHands", a),
+                   loading_moderation = TRUE, threshold_moderation = TRUE,
+                   mean_moderation = TRUE, var_moderation = TRUE, cor_moderation = TRUE)
+  cat("\nAnchor of UB:", a, "\n")
+  print(estimates(mofia(m), "^lambda1.*Age"))
+}
+```
+
+The partial metric model adds the Age effect on the loading of Aliens to the metric model (Figure 7).
+
+```{r partial-metric}
+m_pmetric <- mofia_model(d, loadings = list(EHA = eha, UB = ub), moderators = ~ Age + Male,
+                         standardize = TRUE, anchors = anchors,
+                         loading_moderation = list(Aliens = "Age"), threshold_moderation = TRUE,
+                         mean_moderation = TRUE, var_moderation = TRUE, cor_moderation = TRUE)
+fit_pmetric <- mofia(m_pmetric)
+
+fit_table(configural = fit_conf, partial_metric = fit_pmetric)
+mofia_lrt(fit_pmetric, fit_conf)
+
+# Figure 8
+plot(fit_pmetric, type = "loadings", items = "Aliens", moderator = "Age")
+```
+
+### Step 3: Scalar model
+
+The scalar model keeps the moderation of Aliens from the partial metric model (its loading and thresholds depend on Age).
+
+```{r scalar}
+m_scalar <- mofia_model(d, loadings = list(EHA = eha, UB = ub), moderators = ~ Age + Male,
+                        standardize = TRUE, anchors = anchors,
+                        loading_moderation = list(Aliens = "Age"),
+                        threshold_moderation = list(Aliens = "Age"),
+                        mean_moderation = TRUE, var_moderation = TRUE, cor_moderation = TRUE)
+fit_scalar <- mofia(m_scalar)
+
+fit_table(partial_metric = fit_pmetric, scalar = fit_scalar)
+mofia_lrt(fit_scalar, fit_pmetric)
+```
+
+Threshold moderation in the partial metric model (`beta`), to look for threshold DIF:
+
+```{r thresholds}
+estimates(fit_pmetric, "^beta")
+```
+
+### Step 4: Inferences
+
+Assumed partial scalar model: the loading of Aliens depends on Age, and the thresholds of SeeingFuture, SeeingEvents, Aliens, and DevilPossession depend on Age and Male.
+
+```{r final}
+m_final <- mofia_model(d, loadings = list(EHA = eha, UB = ub), moderators = ~ Age + Male,
+                       standardize = TRUE, anchors = anchors,
+                       loading_moderation = list(Aliens = "Age"),
+                       threshold_moderation = c("SeeingFuture", "SeeingEvents", "Aliens", "DevilPossession"),
+                       mean_moderation = TRUE, var_moderation = TRUE, cor_moderation = TRUE)
+fit_final <- mofia(m_final)
+
+# Figure 9: moderation of the factor means (the baseline means are fixed to 0)
+estimates(fit_final, "^gamma")
+
+# Figure 10
+plot(fit_final, type = "factors", moderator = "Age", at = list(Male = 0))
+plot(fit_final, type = "factors", moderator = "Age", at = list(Male = 1))
+```
+
+```{r session}
+sessionInfo()
+```
