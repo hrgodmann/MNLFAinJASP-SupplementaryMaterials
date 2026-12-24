@@ -196,7 +196,7 @@ estimates(fit_pmetric, "^beta")
 
 ### Step 4: Inferences
 
-Assumed partial scalar model: the loading of Aliens depends on Age, and the thresholds of SeeingFuture, SeeingEvents, Aliens, and DevilPossession depend on Age and Male.
+Assumed partial scalar model: the loading of Aliens depends on Age, and the thresholds of SeeingFuture, SeeingEvents, Aliens, and DevilPossession depend on Age and Male. The data do not support this model: compared with the partial metric model, the test is significant and all information criteria favor the partial metric model. Its results are therefore illustrative only.
 
 ```{r final}
 m_final <- mofia_model(d, loadings = list(EHA = eha, UB = ub), moderators = ~ Age + Male,
@@ -205,6 +205,9 @@ m_final <- mofia_model(d, loadings = list(EHA = eha, UB = ub), moderators = ~ Ag
                        threshold_moderation = c("SeeingFuture", "SeeingEvents", "Aliens", "DevilPossession"),
                        mean_moderation = TRUE, var_moderation = TRUE, cor_moderation = TRUE)
 fit_final <- mofia(m_final)
+
+fit_table(partial_metric = fit_pmetric, partial_scalar = fit_final)
+mofia_lrt(fit_final, fit_pmetric)
 
 # Figure 9: moderation of the factor means (the baseline means are fixed to 0)
 estimates(fit_final, "^gamma")
